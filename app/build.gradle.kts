@@ -28,10 +28,10 @@ android {
         envFile.inputStream().use { load(it) }
       }
     }
-    val admobAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
+    val admobReleaseAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
       ?: envProps.getProperty("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
       ?: "ca-app-pub-8536898362439283~9400305222"
-    manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
+    manifestPlaceholders["ADMOB_MANIFEST_APP_ID"] = admobReleaseAppId
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -62,6 +62,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      manifestPlaceholders["ADMOB_MANIFEST_APP_ID"] = "ca-app-pub-3940256099942544~3347511713"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
