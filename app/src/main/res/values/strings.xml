@@ -3,9 +3,15 @@
     <string name="stage_label">Stage %1$d</string>
     <string name="action_restart">Restart</string>
     <string name="action_hint">Hint</string>
+    <string name="action_hint_count">Hint (%1$d)</string>
     <string name="action_extra_heart">+Heart</string>
     <string name="action_continue">Continue</string>
     <string name="action_next_stage">Next Stage</string>
+    <string name="action_reset_progress">Reset progress</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm_reset">Reset</string>
+    <string name="reset_progress_title">Reset progress?</string>
+    <string name="reset_progress_message">This will reset your saved stage, hints, and completed levels back to Stage 1.</string>
     <string name="stage_cleared_title">Stage Clear!</string>
     <string name="stage_failed_title">Out of Hearts</string>
     <string name="stage_failed_subtitle">Watch a short video to refill hearts and continue.</string>

@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -20,6 +21,17 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val envFile = rootProject.file(".env")
+    val envProps = Properties().apply {
+      if (envFile.exists()) {
+        envFile.inputStream().use { load(it) }
+      }
+    }
+    val admobAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
+      ?: envProps.getProperty("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
+      ?: "ca-app-pub-8536898362439283~9400305222"
+    manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -122,6 +134,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.play.services.ads)
+  implementation(libs.google.ads.mediation.unity)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

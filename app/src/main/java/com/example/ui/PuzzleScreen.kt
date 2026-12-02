@@ -1,6 +1,5 @@
 package com.example.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -33,6 +32,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -40,10 +40,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -61,6 +64,7 @@ import com.example.ads.AdMobManager
 import com.example.audio.SoundEffectPlayer
 import com.example.ui.theme.AppBackground
 import com.example.ui.theme.BoardCardBorder
+import com.example.ui.theme.CollisionRed
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.HeartEmptyGray
 import com.example.ui.theme.HeartRed
@@ -77,8 +81,9 @@ import kotlin.math.roundToInt
 
 /**
  * Ultra-clean instant-play puzzle screen.
- * Opens directly into the active puzzle board with minimal HUD, impact-only camera shake,
- * crisp synthesized audio, rewarded video triggers, and a fixed 320x50 bottom banner slot.
+ * Opens directly into the player's last unlocked stage with minimal HUD, impact-only camera shake,
+ * SoundPool audio effects, rewarded video triggers, explicit Reset progress button,
+ * and a fixed 320x50 bottom banner slot.
  */
 @Composable
 fun PuzzleScreen(
@@ -88,6 +93,7 @@ fun PuzzleScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val adState by AdMobManager.adState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
 
     // Sharp impact camera shake triggered strictly on blocked collision / wrong move (ZERO shake on clean escape)
     val shakeOffsetX = remember { Animatable(0f) }
@@ -125,7 +131,7 @@ fun PuzzleScreen(
                         .fillMaxWidth()
                         .weight(1f)
                         .widthIn(max = 600.dp)
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -141,7 +147,7 @@ fun PuzzleScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = true)
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         BoardCanvas(
@@ -180,6 +186,7 @@ fun PuzzleScreen(
                             ReviveOverlayCard(
                                 onContinueRevive = {
                                     SoundEffectPlayer.unlockOnTouch()
+                                    SoundEffectPlayer.playTap()
                                     AdMobManager.showRewardedAd(
                                         context = context,
                                         rewardTitle = "Hearts Refilled",
@@ -200,6 +207,7 @@ fun PuzzleScreen(
                                 stageNumber = uiState.stageNumber,
                                 onNextStage = {
                                     SoundEffectPlayer.unlockOnTouch()
+                                    SoundEffectPlayer.playTap()
                                     AdMobManager.showRewardedAd(
                                         context = context,
                                         rewardTitle = "Stage ${uiState.stageNumber + 1}",
@@ -210,33 +218,113 @@ fun PuzzleScreen(
                         }
                     }
 
-                    // 3. Clean Extra Heart & Hint Rewarded Video Triggers
-                    BottomPowerUpRow(
-                        heartsRemaining = uiState.heartsRemaining,
-                        maxHearts = uiState.maxHearts,
-                        isPlayable = !uiState.isStageCleared && !uiState.isOutOfHearts,
-                        onExtraHeart = {
-                            SoundEffectPlayer.unlockOnTouch()
-                            AdMobManager.showRewardedAd(
-                                context = context,
-                                rewardTitle = "+1 Heart",
-                                onRewardEarned = viewModel::grantExtraHeart
-                            )
-                        },
-                        onHint = {
-                            SoundEffectPlayer.unlockOnTouch()
-                            AdMobManager.showRewardedAd(
-                                context = context,
-                                rewardTitle = "Hint Unlocked",
-                                onRewardEarned = viewModel::grantHint
+                    // 3. Clean Extra Heart, Hint, and Reset Progress Controls
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        BottomPowerUpRow(
+                            heartsRemaining = uiState.heartsRemaining,
+                            maxHearts = uiState.maxHearts,
+                            hintsRemaining = uiState.hintsRemaining,
+                            isPlayable = !uiState.isStageCleared && !uiState.isOutOfHearts,
+                            onExtraHeart = {
+                                SoundEffectPlayer.unlockOnTouch()
+                                SoundEffectPlayer.playTap()
+                                AdMobManager.showRewardedAd(
+                                    context = context,
+                                    rewardTitle = "+1 Heart",
+                                    onRewardEarned = viewModel::grantExtraHeart
+                                )
+                            },
+                            onHint = {
+                                SoundEffectPlayer.unlockOnTouch()
+                                if (uiState.hintsRemaining > 0) {
+                                    viewModel.useSavedHint()
+                                } else {
+                                    SoundEffectPlayer.playTap()
+                                    AdMobManager.showRewardedAd(
+                                        context = context,
+                                        rewardTitle = "Hint Unlocked",
+                                        onRewardEarned = { viewModel.grantRewardedHintsAndReveal(3) }
+                                    )
+                                }
+                            }
+                        )
+
+                        TextButton(
+                            onClick = {
+                                SoundEffectPlayer.unlockOnTouch()
+                                SoundEffectPlayer.playTap()
+                                showResetConfirmDialog = true
+                            },
+                            modifier = Modifier.testTag("button_reset_progress")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_reset_progress),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSlateGray
                             )
                         }
-                    )
+                    }
                 }
 
                 // 4. Fixed 320x50 Bottom Banner Ad Container (non-overlapping, zero debug text)
                 BottomBannerAdSlot(adState = adState)
             }
+        }
+
+        // Confirmation dialog before wiping saved player progress
+        if (showResetConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    SoundEffectPlayer.playTap()
+                    showResetConfirmDialog = false
+                },
+                title = {
+                    Text(
+                        text = stringResource(R.string.reset_progress_title),
+                        color = TextDarkNavy,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.reset_progress_message),
+                        color = TextSlateGray
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showResetConfirmDialog = false
+                            viewModel.resetProgress()
+                        },
+                        modifier = Modifier.testTag("button_confirm_reset_progress")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_confirm_reset),
+                            color = CollisionRed,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            SoundEffectPlayer.playTap()
+                            showResetConfirmDialog = false
+                        },
+                        modifier = Modifier.testTag("button_cancel_reset_progress")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            color = TextDarkNavy
+                        )
+                    }
+                },
+                containerColor = SurfaceWhite
+            )
         }
 
         // Preview-safe Rewarded Video Overlay
@@ -317,7 +405,7 @@ private fun MinimalTopHud(
             }
         }
 
-        // Restart Icon
+        // Restart Stage Icon
         IconButton(
             onClick = onRestart,
             modifier = Modifier
@@ -340,6 +428,7 @@ private fun MinimalTopHud(
 private fun BottomPowerUpRow(
     heartsRemaining: Int,
     maxHearts: Int,
+    hintsRemaining: Int,
     isPlayable: Boolean,
     onExtraHeart: () -> Unit,
     onHint: () -> Unit
@@ -347,9 +436,7 @@ private fun BottomPowerUpRow(
     val canAddHeart = isPlayable && heartsRemaining < maxHearts
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -362,7 +449,7 @@ private fun BottomPowerUpRow(
                 color = if (canAddHeart) SurfaceWhite else SurfacePillGray,
                 shadowElevation = if (canAddHeart) 3.dp else 0.dp,
                 modifier = Modifier
-                    .height(50.dp)
+                    .height(48.dp)
                     .border(
                         width = 1.dp,
                         color = if (canAddHeart) HeartRed.copy(alpha = 0.45f) else BoardCardBorder,
@@ -398,7 +485,7 @@ private fun BottomPowerUpRow(
 
         Spacer(modifier = Modifier.size(16.dp))
 
-        // Hint Trigger (Rewarded Video)
+        // Hint Trigger (Uses saved hint if available; Rewarded Video when 0)
         Box(contentAlignment = Alignment.TopEnd) {
             Surface(
                 onClick = onHint,
@@ -407,7 +494,7 @@ private fun BottomPowerUpRow(
                 color = if (isPlayable) SurfaceWhite else SurfacePillGray,
                 shadowElevation = if (isPlayable) 3.dp else 0.dp,
                 modifier = Modifier
-                    .height(50.dp)
+                    .height(48.dp)
                     .border(
                         width = 1.dp,
                         color = if (isPlayable) SkyBlueArrow.copy(alpha = 0.5f) else BoardCardBorder,
@@ -416,7 +503,7 @@ private fun BottomPowerUpRow(
                     .testTag("button_hint")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 22.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -427,14 +514,18 @@ private fun BottomPowerUpRow(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = stringResource(R.string.action_hint),
+                        text = if (hintsRemaining > 0) {
+                            stringResource(R.string.action_hint_count, hintsRemaining)
+                        } else {
+                            stringResource(R.string.action_hint)
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = if (isPlayable) TextDarkNavy else TextSlateGray,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
-            if (isPlayable) {
+            if (isPlayable && hintsRemaining == 0) {
                 RewardVideoBadge(
                     modifier = Modifier.offset(x = 2.dp, y = (-4).dp)
                 )

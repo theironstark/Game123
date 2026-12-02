@@ -1,13 +1,17 @@
 package com.example.audio
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.SoundPool
+import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.exp
@@ -15,62 +19,137 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Pure-Kotlin synthesized game sound effect engine using Android [AudioTrack].
- * Generates crisp PCM waveforms in memory with zero external audio dependencies,
- * unlocks cleanly on touch, and respects the Mute toggle instantaneously.
+ * Low-latency SoundPool manager for bundled game sound effects (`res/raw/tap.wav`,
+ * `res/raw/next_level.wav`, `res/raw/game_fail.mp3`) plus smooth synthesized escape whoosh.
+ *
+ * Strictly obeys the top-left sound Mute/Unmute toggle and suppresses all audio while
+ * any full-screen advertisement is displayed.
  */
 object SoundEffectPlayer {
 
     private const val SAMPLE_RATE = 44_100
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val muted = AtomicBoolean(false)
-    private val unlocked = AtomicBoolean(false)
 
-    private val tapPcm: ShortArray by lazy { synthesizeTapClick() }
+    private val muted = AtomicBoolean(false)
+    private val adShowing = AtomicBoolean(false)
+    private val initialized = AtomicBoolean(false)
+
+    private var soundPool: SoundPool? = null
+    private var tapSoundId: Int = 0
+    private var nextLevelSoundId: Int = 0
+    private var gameFailSoundId: Int = 0
+    private val loadedSounds = ConcurrentHashMap.newKeySet<Int>()
+
     private val whooshPcm: ShortArray by lazy { synthesizeEscapeWhoosh() }
-    private val thudPcm: ShortArray by lazy { synthesizeCollisionThud() }
-    private val winPcm: ShortArray by lazy { synthesizeStageWinChime() }
-    private val failPcm: ShortArray by lazy { synthesizeStageFailTone() }
+
+    /**
+     * Preloads all raw sound effects into [SoundPool] for zero-delay playback.
+     */
+    fun init(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val pool = SoundPool.Builder()
+                .setMaxStreams(6)
+                .setAudioAttributes(attrs)
+                .build()
+
+            pool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) {
+                    loadedSounds.add(sampleId)
+                }
+            }
+
+            tapSoundId = pool.load(appContext, R.raw.tap, 1)
+            nextLevelSoundId = pool.load(appContext, R.raw.next_level, 1)
+            gameFailSoundId = pool.load(appContext, R.raw.game_fail, 1)
+            soundPool = pool
+        } catch (_: Throwable) {
+            // Safe no-op in unit tests / headless environments
+        }
+    }
 
     fun setMuted(isMuted: Boolean) {
         muted.set(isMuted)
+        if (isMuted) {
+            try {
+                soundPool?.autoPause()
+            } catch (_: Throwable) {
+            }
+        } else if (!adShowing.get()) {
+            try {
+                soundPool?.autoResume()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun isMuted(): Boolean = muted.get()
 
     /**
-     * Warm-loads PCM buffers on first user interaction so audio triggers with zero latency.
+     * Suppresses all sound effects while a full-screen ad is visible.
      */
-    fun unlockOnTouch() {
-        if (unlocked.compareAndSet(false, true)) {
-            scope.launch {
-                // Force lazy initialization on background thread
-                tapPcm.size
-                whooshPcm.size
-                thudPcm.size
-                winPcm.size
-                failPcm.size
+    fun setAdShowing(showing: Boolean) {
+        adShowing.set(showing)
+        try {
+            if (showing) {
+                soundPool?.autoPause()
+            } else if (!muted.get()) {
+                soundPool?.autoResume()
             }
+        } catch (_: Throwable) {
         }
     }
 
-    /** Light, crisp tap/click played on every arrow tap. */
-    fun playTap() = playBuffer(tapPcm)
+    fun unlockOnTouch() {
+        scope.launch {
+            whooshPcm.size
+        }
+    }
+
+    private fun canPlay(): Boolean = !muted.get() && !adShowing.get()
+
+    private fun playSample(soundId: Int, volume: Float = 1.0f) {
+        if (!canPlay() || soundId == 0) return
+        val pool = soundPool ?: return
+        if (!loadedSounds.contains(soundId)) return
+        try {
+            pool.play(soundId, volume, volume, 1, 0, 1.0f)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Plays `res/raw/tap.wav` on any arrow, button, or tab tap. */
+    fun playTap() = playSample(tapSoundId, volume = 0.9f)
+
+    /** Plays `res/raw/next_level.wav` when a level is completed or the next level starts. */
+    fun playNextLevel() = playSample(nextLevelSoundId, volume = 1.0f)
+
+    /** Alias for stage win using `res/raw/next_level.wav`. */
+    fun playStageWin() = playNextLevel()
+
+    /** Plays `res/raw/game_fail.mp3` on wrong move, losing a heart, or game over. */
+    fun playGameFail() = playSample(gameFailSoundId, volume = 1.0f)
+
+    /** Plays `res/raw/game_fail.mp3` on blocked collision / losing a heart. */
+    fun playCollisionThud() = playGameFail()
+
+    /** Plays `res/raw/game_fail.mp3` when the player runs out of hearts (game over). */
+    fun playStageFail() = playGameFail()
 
     /** Smooth whoosh played when an arrow has a clear path and exits the board. */
-    fun playEscapeWhoosh() = playBuffer(whooshPcm)
-
-    /** Dull, punchy impact thud played when an arrow collides with an obstacle. */
-    fun playCollisionThud() = playBuffer(thudPcm)
-
-    /** Uplifting clear chime played when all arrows escape and the stage is cleared. */
-    fun playStageWin() = playBuffer(winPcm)
-
-    /** Distinct game-over / fail sound effect played when hearts reach 0. */
-    fun playStageFail() = playBuffer(failPcm)
+    fun playEscapeWhoosh() {
+        if (!canPlay()) return
+        playBuffer(whooshPcm)
+    }
 
     private fun playBuffer(pcm: ShortArray) {
-        if (muted.get()) return
+        if (!canPlay()) return
         scope.launch {
             var track: AudioTrack? = null
             try {
@@ -93,14 +172,13 @@ object SoundEffectPlayer {
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
 
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                if (track.state == AudioTrack.STATE_INITIALIZED && canPlay()) {
                     track.write(pcm, 0, pcm.size)
                     track.play()
                     val durationMs = ((pcm.size.toLong() * 1000L) / SAMPLE_RATE) + 60L
                     delay(durationMs)
                 }
             } catch (_: Throwable) {
-                // Safely ignore audio unavailability in headless/unit-test environments
             } finally {
                 try {
                     track?.stop()
@@ -114,25 +192,8 @@ object SoundEffectPlayer {
         }
     }
 
-    private fun synthesizeTapClick(): ShortArray {
-        val durationSec = 0.032
-        val count = (SAMPLE_RATE * durationSec).toInt()
-        val out = ShortArray(count)
-        var phase = 0.0
-        for (i in 0 until count) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val progress = i.toDouble() / count
-            val freq = 1040.0 - 420.0 * progress
-            phase += 2.0 * PI * freq / SAMPLE_RATE
-            val env = exp(-t * 115.0) * (1.0 - exp(-t * 2800.0))
-            val sample = (sin(phase) * 0.72 + sin(phase * 2.1) * 0.28) * env * 0.45
-            out[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        return out
-    }
-
     private fun synthesizeEscapeWhoosh(): ShortArray {
-        val durationSec = 0.19
+        val durationSec = 0.18
         val count = (SAMPLE_RATE * durationSec).toInt()
         val out = ShortArray(count)
         val rng = Random(42)
@@ -142,87 +203,16 @@ object SoundEffectPlayer {
             val t = i.toDouble() / SAMPLE_RATE
             val progress = i.toDouble() / count
             val env = sin(PI * progress) * exp(-t * 4.5)
-            // Soft rising whistle + smooth low-pass filtered air noise
             val freq = 340.0 + 520.0 * (progress * progress)
             phase += 2.0 * PI * freq / SAMPLE_RATE
             val white = rng.nextDouble(-1.0, 1.0)
             val alpha = 0.06 + 0.14 * progress
             lpState += alpha * (white - lpState)
-            val sample = (sin(phase) * 0.36 + lpState * 0.64) * env * 0.55
-            out[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        return out
-    }
-
-    private fun synthesizeCollisionThud(): ShortArray {
-        val durationSec = 0.15
-        val count = (SAMPLE_RATE * durationSec).toInt()
-        val out = ShortArray(count)
-        val rng = Random(99)
-        var lpNoise = 0.0
-        var phase = 0.0
-        for (i in 0 until count) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val freq = 158.0 * exp(-t * 16.0) + 46.0
-            phase += 2.0 * PI * freq / SAMPLE_RATE
-            val thudEnv = exp(-t * 26.0) * (1.0 - exp(-t * 1800.0))
-            val crunchEnv = exp(-t * 95.0)
-            lpNoise += 0.12 * (rng.nextDouble(-1.0, 1.0) - lpNoise)
-            val sample = (sin(phase) * 0.80 * thudEnv + lpNoise * 0.45 * crunchEnv) * 0.78
-            out[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        return out
-    }
-
-    private fun synthesizeStageWinChime(): ShortArray {
-        val durationSec = 0.62
-        val count = (SAMPLE_RATE * durationSec).toInt()
-        val out = ShortArray(count)
-        // Uplifting C major arpeggio: C5, E5, G5, C6
-        val notes = doubleArrayOf(523.25, 659.25, 783.99, 1046.50)
-        val starts = doubleArrayOf(0.0, 0.085, 0.17, 0.255)
-        for (i in 0 until count) {
-            val t = i.toDouble() / SAMPLE_RATE
-            var mix = 0.0
-            for (n in notes.indices) {
-                val nt = t - starts[n]
-                if (nt >= 0.0) {
-                    val env = exp(-nt * 7.5) * (1.0 - exp(-nt * 320.0))
-                    val fundamental = sin(2.0 * PI * notes[n] * nt)
-                    val bellHarmonic = sin(2.0 * PI * notes[n] * 2.0 * nt) * 0.24
-                    mix += (fundamental + bellHarmonic) * env
-                }
-            }
-            val sample = (mix * 0.28).coerceIn(-0.95, 0.95)
-            out[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        return out
-    }
-
-    private fun synthesizeStageFailTone(): ShortArray {
-        val durationSec = 0.58
-        val count = (SAMPLE_RATE * durationSec).toInt()
-        val out = ShortArray(count)
-        // Distinct descending minor game-over motif: E4 -> C4 -> A3
-        val notes = doubleArrayOf(329.63, 261.63, 220.00)
-        val starts = doubleArrayOf(0.0, 0.16, 0.32)
-        for (i in 0 until count) {
-            val t = i.toDouble() / SAMPLE_RATE
-            var mix = 0.0
-            for (n in notes.indices) {
-                val nt = t - starts[n]
-                if (nt >= 0.0) {
-                    val decay = if (n == notes.lastIndex) 5.5 else 10.5
-                    val env = exp(-nt * decay) * (1.0 - exp(-nt * 220.0))
-                    val f = notes[n] * (1.0 - 0.025 * nt)
-                    val tone = sin(2.0 * PI * f * nt) * 0.72 +
-                        sin(2.0 * PI * f * 1.5 * nt) * 0.16 +
-                        sin(2.0 * PI * f * 0.5 * nt) * 0.22
-                    mix += tone * env
-                }
-            }
-            val sample = (mix * 0.34).coerceIn(-0.95, 0.95)
-            out[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val sample = (sin(phase) * 0.34 + lpState * 0.66) * env * 0.50
+            out[i] = (sample * Short.MAX_VALUE)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
         }
         return out
     }

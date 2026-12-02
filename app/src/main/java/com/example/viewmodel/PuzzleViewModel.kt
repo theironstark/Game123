@@ -1,8 +1,11 @@
 package com.example.viewmodel
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundEffectPlayer
+import com.example.data.PlayerProgress
+import com.example.data.ProgressRepository
 import com.example.engine.BoardGraphEngine
 import com.example.model.ArrowDirection
 import com.example.model.ArrowEntity
@@ -30,7 +33,7 @@ data class EscapeBurstEvent(
 )
 
 /**
- * Minimal, clean UI state for the instant-play endless puzzle board.
+ * Minimal, clean UI state for the instant-play endless puzzle board with saved progress.
  */
 data class PuzzleUiState(
     val stageNumber: Int = 1,
@@ -41,6 +44,8 @@ data class PuzzleUiState(
     val remainingCount: Int = 0,
     val heartsRemaining: Int = 3,
     val maxHearts: Int = 3,
+    val hintsRemaining: Int = 3,
+    val completedLevels: Set<Int> = emptySet(),
     val isMuted: Boolean = false,
     val isOutOfHearts: Boolean = false,
     val isStageCleared: Boolean = false,
@@ -52,7 +57,9 @@ data class PuzzleUiState(
     val escapeBurstEvent: EscapeBurstEvent? = null
 )
 
-class PuzzleViewModel : ViewModel() {
+class PuzzleViewModel(
+    private val progressRepository: ProgressRepository? = null
+) : ViewModel() {
 
     private var stageSeedOffset: Long = 0L
     private var burstIdCounter: Long = 1L
@@ -63,10 +70,28 @@ class PuzzleViewModel : ViewModel() {
     val uiState: StateFlow<PuzzleUiState> = _uiState.asStateFlow()
 
     init {
-        loadStage(stage = 1, newSeed = false)
+        val saved = progressRepository?.load() ?: PlayerProgress()
+        SoundEffectPlayer.setMuted(saved.isMuted)
+        val restoredHearts = if (saved.hearts <= 0) 3 else saved.hearts
+        loadStage(
+            stage = saved.currentLevel,
+            heartsOverride = restoredHearts,
+            hintsOverride = saved.hints,
+            completedOverride = saved.completedLevels,
+            mutedOverride = saved.isMuted,
+            playStartSound = false
+        )
     }
 
-    fun loadStage(stage: Int, newSeed: Boolean = false) {
+    fun loadStage(
+        stage: Int,
+        newSeed: Boolean = false,
+        heartsOverride: Int? = null,
+        hintsOverride: Int? = null,
+        completedOverride: Set<Int>? = null,
+        mutedOverride: Boolean? = null,
+        playStartSound: Boolean = false
+    ) {
         cancelAllAnimations()
         if (newSeed) {
             stageSeedOffset++
@@ -75,6 +100,10 @@ class PuzzleViewModel : ViewModel() {
         val allArrows = engine.getAllArrows()
 
         _uiState.update { prev ->
+            val hearts = (heartsOverride ?: prev.maxHearts).coerceIn(1, prev.maxHearts)
+            val hints = (hintsOverride ?: prev.hintsRemaining).coerceAtLeast(0)
+            val completed = completedOverride ?: prev.completedLevels
+            val muted = mutedOverride ?: prev.isMuted
             prev.copy(
                 stageNumber = stage,
                 rows = engine.rows,
@@ -82,7 +111,10 @@ class PuzzleViewModel : ViewModel() {
                 nodes = engine.nodes.toList(),
                 arrows = allArrows,
                 remainingCount = allArrows.size,
-                heartsRemaining = prev.maxHearts,
+                heartsRemaining = hearts,
+                hintsRemaining = hints,
+                completedLevels = completed,
+                isMuted = muted,
                 isOutOfHearts = false,
                 isStageCleared = false,
                 highlightedRayNodes = emptyList(),
@@ -92,17 +124,46 @@ class PuzzleViewModel : ViewModel() {
                 escapeBurstEvent = null
             )
         }
+        persistCurrentState()
+        if (playStartSound) {
+            SoundEffectPlayer.playNextLevel()
+        }
     }
 
     fun advanceToNextStage() {
         val nextStage = _uiState.value.stageNumber + 1
-        loadStage(stage = nextStage, newSeed = false)
+        loadStage(stage = nextStage, newSeed = false, playStartSound = true)
     }
 
     fun restartCurrentStage() {
         SoundEffectPlayer.unlockOnTouch()
         SoundEffectPlayer.playTap()
-        loadStage(stage = _uiState.value.stageNumber, newSeed = false)
+        loadStage(
+            stage = _uiState.value.stageNumber,
+            newSeed = false,
+            heartsOverride = _uiState.value.maxHearts,
+            playStartSound = false
+        )
+    }
+
+    /**
+     * Resets all saved progress (current level, hearts, hints, completed levels) back to Stage 1.
+     * Only invoked via the explicit "Reset progress" button.
+     */
+    fun resetProgress() {
+        SoundEffectPlayer.unlockOnTouch()
+        SoundEffectPlayer.playTap()
+        val fresh = progressRepository?.reset(preserveMute = true)
+            ?: PlayerProgress(isMuted = _uiState.value.isMuted)
+        stageSeedOffset = 0L
+        loadStage(
+            stage = fresh.currentLevel,
+            heartsOverride = fresh.hearts,
+            hintsOverride = fresh.hints,
+            completedOverride = fresh.completedLevels,
+            mutedOverride = fresh.isMuted,
+            playStartSound = false
+        )
     }
 
     fun toggleMute() {
@@ -110,6 +171,7 @@ class PuzzleViewModel : ViewModel() {
         val nextMuted = !_uiState.value.isMuted
         SoundEffectPlayer.setMuted(nextMuted)
         _uiState.update { it.copy(isMuted = nextMuted) }
+        persistCurrentState()
         if (!nextMuted) {
             SoundEffectPlayer.playTap()
         }
@@ -126,6 +188,7 @@ class PuzzleViewModel : ViewModel() {
                 collisionFlashActive = false
             )
         }
+        persistCurrentState()
     }
 
     /**
@@ -139,18 +202,37 @@ class PuzzleViewModel : ViewModel() {
                 isOutOfHearts = false
             )
         }
+        persistCurrentState()
     }
 
     /**
-     * Called after watching a Rewarded Video Ad for a Hint — immediately highlights
-     * a guaranteed unblocked arrow and its clear escape trajectory.
+     * Uses 1 saved hint if available and highlights a guaranteed unblocked arrow.
      */
-    fun grantHint() {
+    fun useSavedHint(): Boolean {
         val state = _uiState.value
-        if (state.isStageCleared || state.isOutOfHearts) return
+        if (state.isStageCleared || state.isOutOfHearts || state.hintsRemaining <= 0) return false
+        SoundEffectPlayer.unlockOnTouch()
+        SoundEffectPlayer.playTap()
+        return highlightSolvableArrow(consumeHint = true)
+    }
 
-        val solvableId = engine.findSolvableArrowId() ?: return
-        val arrow = engine.getAllArrows().firstOrNull { it.id == solvableId } ?: return
+    /**
+     * Called after watching a Rewarded Video Ad for Hints — grants bonus hints and immediately
+     * reveals a guaranteed unblocked arrow.
+     */
+    fun grantRewardedHintsAndReveal(bonusHints: Int = 3) {
+        _uiState.update { prev ->
+            prev.copy(hintsRemaining = prev.hintsRemaining + bonusHints)
+        }
+        highlightSolvableArrow(consumeHint = true)
+    }
+
+    private fun highlightSolvableArrow(consumeHint: Boolean): Boolean {
+        val state = _uiState.value
+        if (state.isStageCleared || state.isOutOfHearts) return false
+
+        val solvableId = engine.findSolvableArrowId() ?: return false
+        val arrow = engine.getAllArrows().firstOrNull { it.id == solvableId } ?: return false
         val ray = engine.nodes[arrow.nodeIndex].escapeRays[arrow.direction]?.toList().orEmpty()
 
         for (existing in engine.getRemainingArrows()) {
@@ -161,13 +243,17 @@ class PuzzleViewModel : ViewModel() {
         engine.updateArrowState(solvableId, ArrowState.HINTED)
 
         _uiState.update { prev ->
+            val updatedHints = if (consumeHint) (prev.hintsRemaining - 1).coerceAtLeast(0) else prev.hintsRemaining
             prev.copy(
                 arrows = engine.getAllArrows(),
+                hintsRemaining = updatedHints,
                 highlightedRayNodes = ray,
                 isHighlightedRayBlocked = false,
                 lastTapCell = arrow.row to arrow.col
             )
         }
+        persistCurrentState()
+        return true
     }
 
     /**
@@ -181,7 +267,7 @@ class PuzzleViewModel : ViewModel() {
         val arrowId = engine.getArrowIdAtCell(row, col) ?: return
         if (activeAnimJobs.containsKey(arrowId)) return
 
-        // Light, crisp tap sound on every arrow tap
+        // Play tap.wav on every arrow tap
         SoundEffectPlayer.playTap()
         _uiState.update { it.copy(lastTapCell = row to col) }
 
@@ -245,17 +331,38 @@ class PuzzleViewModel : ViewModel() {
             val remaining = engine.getRemainingArrows().size
 
             if (cleared) {
-                SoundEffectPlayer.playStageWin()
+                SoundEffectPlayer.playNextLevel()
             }
 
             _uiState.update { state ->
+                val updatedCompleted = if (cleared) {
+                    state.completedLevels + state.stageNumber
+                } else {
+                    state.completedLevels
+                }
                 state.copy(
                     arrows = engine.getAllArrows(),
                     remainingCount = remaining,
+                    completedLevels = updatedCompleted,
                     isStageCleared = cleared,
                     lastTapCell = null
                 )
             }
+
+            if (cleared) {
+                // Save next unlocked level immediately so relaunching resumes on the newly unlocked stage
+                val s = _uiState.value
+                progressRepository?.save(
+                    PlayerProgress(
+                        currentLevel = s.stageNumber + 1,
+                        hearts = s.maxHearts,
+                        hints = s.hintsRemaining,
+                        completedLevels = s.completedLevels,
+                        isMuted = s.isMuted
+                    )
+                )
+            }
+
             activeAnimJobs.remove(arrowId)
         }
         activeAnimJobs[arrowId] = job
@@ -263,7 +370,7 @@ class PuzzleViewModel : ViewModel() {
 
     /**
      * Blocked Collision / Wrong Move: slides forward to impact, triggers sharp camera shake,
-     * brief red flash, bounce-back recoil, collision thud sound, and stage fail sound if hearts hit 0.
+     * brief red flash, bounce-back recoil, and game_fail.mp3 sound.
      */
     private fun animateBlockedCollision(eval: MoveEvaluation.BlockedByArrow) {
         val arrowId = eval.arrowId
@@ -272,7 +379,6 @@ class PuzzleViewModel : ViewModel() {
             val maxSlide = (eval.freeCellsBeforeImpact + 0.36f).coerceAtLeast(0.28f)
             val updatedHearts = (_uiState.value.heartsRemaining - 1).coerceAtLeast(0)
 
-            // Forward slide to impact point
             val forwardFrames = 4
             for (f in 1..forwardFrames) {
                 val frac = f.toFloat() / forwardFrames
@@ -287,8 +393,8 @@ class PuzzleViewModel : ViewModel() {
                 delay(14L)
             }
 
-            // Impact moment: trigger sharp camera shake, red flash, heart loss, and dull thud!
-            SoundEffectPlayer.playCollisionThud()
+            // Impact moment: sharp camera shake, red flash, heart loss, and game_fail.mp3
+            SoundEffectPlayer.playGameFail()
             _uiState.update { state ->
                 state.copy(
                     heartsRemaining = updatedHearts,
@@ -298,8 +404,8 @@ class PuzzleViewModel : ViewModel() {
                     collisionFlashActive = true
                 )
             }
+            persistCurrentState()
 
-            // Bounce-back recoil
             val recoilFrames = 6
             for (f in 1..recoilFrames) {
                 val frac = 1f - (f.toFloat() / recoilFrames)
@@ -336,9 +442,24 @@ class PuzzleViewModel : ViewModel() {
                     lastTapCell = null
                 )
             }
+            persistCurrentState()
             activeAnimJobs.remove(arrowId)
         }
         activeAnimJobs[arrowId] = job
+    }
+
+    private fun persistCurrentState() {
+        val s = _uiState.value
+        val persistedLevel = if (s.isStageCleared) s.stageNumber + 1 else s.stageNumber
+        progressRepository?.save(
+            PlayerProgress(
+                currentLevel = persistedLevel,
+                hearts = s.heartsRemaining,
+                hints = s.hintsRemaining,
+                completedLevels = s.completedLevels,
+                isMuted = s.isMuted
+            )
+        )
     }
 
     private fun syncEngineToUiState() {
@@ -353,5 +474,15 @@ class PuzzleViewModel : ViewModel() {
     private fun cancelAllAnimations() {
         activeAnimJobs.values.forEach { it.cancel() }
         activeAnimJobs.clear()
+    }
+
+    companion object {
+        fun factory(progressRepository: ProgressRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return PuzzleViewModel(progressRepository) as T
+                }
+            }
     }
 }

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import com.example.audio.SoundEffectPlayer
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -72,7 +73,7 @@ object AdMobManager {
         val model = Build.MODEL.lowercase()
         val hardware = Build.HARDWARE.lowercase()
         val product = Build.PRODUCT.lowercase()
-        return fingerprint.contains("generic") ||
+        return fingerprint.startsWith("generic") ||
             fingerprint.contains("emulator") ||
             model.contains("sdk_gphone") ||
             model.contains("emulator") ||
@@ -308,9 +309,11 @@ object AdMobManager {
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 rewardedAd = null
+                SoundEffectPlayer.setAdShowing(true)
             }
 
             override fun onAdDismissedFullScreenContent() {
+                SoundEffectPlayer.setAdShowing(false)
                 preloadRewardedAd(activity)
                 if (earned) {
                     onRewardEarned()
@@ -318,10 +321,12 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                SoundEffectPlayer.setAdShowing(false)
                 rewardedAd = null
                 preloadRewardedAd(activity)
             }
         }
+        SoundEffectPlayer.setAdShowing(true)
         ad.show(activity) {
             earned = true
         }
@@ -336,9 +341,11 @@ object AdMobManager {
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 rewardedInterstitialAd = null
+                SoundEffectPlayer.setAdShowing(true)
             }
 
             override fun onAdDismissedFullScreenContent() {
+                SoundEffectPlayer.setAdShowing(false)
                 preloadRewardedInterstitialAd(activity)
                 if (earned) {
                     onRewardEarned()
@@ -346,10 +353,12 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                SoundEffectPlayer.setAdShowing(false)
                 rewardedInterstitialAd = null
                 preloadRewardedInterstitialAd(activity)
             }
         }
+        SoundEffectPlayer.setAdShowing(true)
         ad.show(activity) {
             earned = true
         }
@@ -359,6 +368,7 @@ object AdMobManager {
         rewardTitle: String,
         onComplete: () -> Unit
     ) {
+        SoundEffectPlayer.setAdShowing(true)
         pendingRewardCallback = onComplete
         _adState.update {
             it.copy(
@@ -371,6 +381,7 @@ object AdMobManager {
     }
 
     fun completeActiveAdSession() {
+        SoundEffectPlayer.setAdShowing(false)
         val callback = pendingRewardCallback
         pendingRewardCallback = null
         _adState.update { it.copy(activeAdSession = null) }
