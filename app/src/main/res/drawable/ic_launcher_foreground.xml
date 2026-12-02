@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Top-Left Navy Bent Maze Arrow -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0F1B3D"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M30,44 L48,44 L48,30 L32,30" />
+    <path
+        android:fillColor="#0F1B3D"
+        android:pathData="M24,30 L35,23 L35,37 Z" />
+
+    <!-- Bottom-Left Navy Bent Maze Arrow pointing UP -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0F1B3D"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M38,60 L38,80 L28,80 L28,52" />
+    <path
+        android:fillColor="#0F1B3D"
+        android:pathData="M28,44 L21,55 L35,55 Z" />
+
+    <!-- Center-Right Sky Blue Bent Maze Arrow pointing RIGHT -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2185F0"
+        android:strokeWidth="5.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M58,28 L58,62 L76,62" />
+    <path
+        android:fillColor="#2185F0"
+        android:pathData="M85,62 L73,54 L73,70 Z" />
+
+    <!-- Top-Right Navy U-turn Arrow pointing DOWN -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0F1B3D"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M80,48 L80,28 L68,28 L68,44" />
+    <path
+        android:fillColor="#0F1B3D"
+        android:pathData="M68,52 L61,41 L75,41 Z" />
+
+    <!-- Bottom Navy Bent Arrow pointing LEFT -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0F1B3D"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M50,62 L50,74 L78,74 L78,82 L50,82" />
+    <path
+        android:fillColor="#0F1B3D"
+        android:pathData="M42,82 L53,75 L53,89 Z" />
+</vector>

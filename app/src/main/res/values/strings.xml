@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Game</string>
+    <string name="stage_label">Stage %1$d</string>
+    <string name="action_restart">Restart</string>
+    <string name="action_hint">Hint</string>
+    <string name="action_extra_heart">+Heart</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_next_stage">Next Stage</string>
+    <string name="stage_cleared_title">Stage Clear!</string>
+    <string name="stage_failed_title">Out of Hearts</string>
+    <string name="stage_failed_subtitle">Watch a short video to refill hearts and continue.</string>
+    <string name="cd_restart">Restart stage</string>
+    <string name="cd_mute">Mute sound</string>
+    <string name="cd_unmute">Unmute sound</string>
+    <string name="cd_hint">Get hint</string>
+    <string name="cd_extra_heart">Get extra heart</string>
+    <string name="cd_heart_full">Heart</string>
+    <string name="cd_heart_empty">Lost heart</string>
+</resources>

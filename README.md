@@ -1,11 +1,15 @@
-<div align="center">
+# Game (Native Android Puzzle)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Clean, instant-play native Android arrow puzzle built with Kotlin and Jetpack Compose.
 
-  <h1>Built with AI Studio</h2>
+## Build APK via GitHub Actions
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+1. Push this repository to GitHub (`main` or `master` branch).
+2. Open the **Actions** tab and select **Build Android APK** (runs automatically on push or via **Run workflow**).
+3. Download the installable `game-debug-apk` artifact from the completed workflow run.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+### Optional Signed Release APK
+To also produce a signed release APK in GitHub Actions, add these three Repository Secrets under **Settings → Secrets and variables → Actions**:
+- `KEYSTORE_BASE64`: Base64-encoded upload keystore (`.jks`, alias `upload`)
+- `STORE_PASSWORD`: Keystore password
+- `KEY_PASSWORD`: Key password

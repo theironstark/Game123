@@ -1,0 +1,6 @@
+{
+  "name": "Game",
+  "description": "Clean, instant-play native Android arrow tap-away puzzle game with endless stages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
