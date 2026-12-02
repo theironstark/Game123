@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,9 +68,9 @@ fun RewardVideoBadge(
 }
 
 /**
- * Real Google Mobile Ads 320x50 bottom banner ad slot + compact live AdMob status text
- * showing exact load result or error code/message for each ad type.
- * Contains ZERO simulated/fake ad dialogs.
+ * Real Google Mobile Ads 320x50 bottom banner ad slot + live on-screen status bar showing the
+ * exact Ad Unit ID and load/retry status for each format.
+ * Banner retries are strictly driven by [AdUiState.bannerReloadTick] after exponential backoff.
  */
 @Composable
 fun BottomBannerAdSlot(
@@ -86,21 +87,19 @@ fun BottomBannerAdSlot(
             .testTag("bottom_banner_ad_container"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Small on-screen AdMob load result debug text (exact loaded status or error code + message)
-        Text(
-            text = "${adState.bannerStatus} | ${adState.rewardedStatus}\n${adState.rewardedInterstitialStatus} | ${adState.interstitialStatus}",
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 9.sp,
-            lineHeight = 11.sp,
-            color = TextSlateGray,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        // Exact Ad Unit ID + live load/retry result for each format
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 2.dp)
-                .testTag("admob_status_debug_text")
-        )
+                .testTag("admob_status_debug_text"),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            StatusLine("Banner [${adState.bannerUnitId}]: ${adState.bannerStatus}")
+            StatusLine("Rewarded [${adState.rewardedUnitId}]: ${adState.rewardedStatus}")
+            StatusLine("RewInt [${adState.rewardedInterstitialUnitId}]: ${adState.rewardedInterstitialStatus}")
+            StatusLine("Interstitial [${adState.interstitialUnitId}]: ${adState.interstitialStatus}")
+        }
 
         Box(
             modifier = Modifier
@@ -134,6 +133,17 @@ fun BottomBannerAdSlot(
                     }
                 }
 
+                // Trigger banner retry ONLY when exponential backoff advances bannerReloadTick
+                val initialTick = remember(adView) { adState.bannerReloadTick }
+                LaunchedEffect(adView, adState.bannerReloadTick) {
+                    if (adState.bannerReloadTick > initialTick) {
+                        try {
+                            adView.loadAd(AdRequest.Builder().build())
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
                 DisposableEffect(adView) {
                     onDispose {
                         try {
@@ -152,4 +162,19 @@ fun BottomBannerAdSlot(
             }
         }
     }
+}
+
+@Composable
+private fun StatusLine(text: String) {
+    Text(
+        text = text,
+        fontFamily = JetBrainsMonoFamily,
+        fontSize = 8.sp,
+        lineHeight = 10.sp,
+        color = TextSlateGray,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth()
+    )
 }

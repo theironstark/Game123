@@ -22,7 +22,9 @@ import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAd
 import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAdLoadCallback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,27 +32,36 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Live AdMob SDK state including exact load/error results for each ad format.
+ * Live AdMob SDK state including exact active Ad Unit IDs and load/retry status per format.
  */
 data class AdUiState(
     val isSdkInitialized: Boolean = false,
     val isPreviewEnvironment: Boolean = false,
     val bannerLoaded: Boolean = false,
-    val isLoadingAd: Boolean = false,
-    val bannerStatus: String = "Banner: Init...",
-    val interstitialStatus: String = "Interstitial: Init...",
-    val rewardedStatus: String = "Rewarded: Init...",
-    val rewardedInterstitialStatus: String = "RewInt: Init..."
+    val bannerReloadTick: Int = 0,
+    val bannerUnitId: String = PrivateAdConfig.BANNER_AD_UNIT_ID,
+    val rewardedUnitId: String = PrivateAdConfig.REWARDED_AD_UNIT_ID,
+    val rewardedInterstitialUnitId: String = PrivateAdConfig.REWARDED_INTERSTITIAL_AD_UNIT_ID,
+    val interstitialUnitId: String = PrivateAdConfig.INTERSTITIAL_AD_UNIT_ID,
+    val nativeAdvancedUnitId: String = PrivateAdConfig.NATIVE_ADVANCED_AD_UNIT_ID,
+    val bannerStatus: String = "Init...",
+    val interstitialStatus: String = "Init...",
+    val rewardedStatus: String = "Init...",
+    val rewardedInterstitialStatus: String = "Init..."
 )
 
 /**
- * Real-ads-only Google Mobile Ads SDK + Unity Ads Mediation manager.
- * Zero simulated or fake ad dialogs: every ad call uses the real Google Mobile Ads SDK
- * (`AdView`, `InterstitialAd.load`, `RewardedAd.load`, `RewardedInterstitialAd.load`).
+ * Real-ads-only Google Mobile Ads SDK manager.
+ * - Preloads ads in the background; never loads on button tap (only calls `show()` on a ready ad).
+ * - Uses exponential backoff retry (30s, 60s, 120s, 240s, max 5 min) for all ad types after failure.
+ * - Zero simulated/fake ad dialogs.
  */
 object AdMobManager {
 
     private const val TAG = "AdMobManager"
+    private const val INITIAL_BACKOFF_SECONDS = 30L
+    private const val MAX_BACKOFF_SECONDS = 300L // 5 minutes
+
     private val adScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var rewardedAd: RewardedAd? = null
@@ -58,15 +69,29 @@ object AdMobManager {
     private var interstitialAd: InterstitialAd? = null
     private var isInitializing = false
 
+    private var bannerRetryAttempt = 0
+    private var rewardedRetryAttempt = 0
+    private var rewardedInterstitialRetryAttempt = 0
+    private var interstitialRetryAttempt = 0
+
+    private var bannerRetryJob: Job? = null
+    private var rewardedRetryJob: Job? = null
+    private var rewardedInterstitialRetryJob: Job? = null
+    private var interstitialRetryJob: Job? = null
+
     private val _adState = MutableStateFlow(AdUiState())
     val adState: StateFlow<AdUiState> = _adState.asStateFlow()
 
     internal fun getBannerAdUnitId(): String = PrivateAdConfig.BANNER_AD_UNIT_ID
 
+    private fun computeBackoffSeconds(attempt: Int): Long {
+        val shifted = INITIAL_BACKOFF_SECONDS shl attempt.coerceIn(0, 4)
+        return minOf(shifted, MAX_BACKOFF_SECONDS)
+    }
+
     /**
      * Strictly returns `false` on ALL release builds and ALL real physical Android phones.
-     * Only returns `true` inside the debug AI Studio cloud streaming emulator (`ranchu`/`goldfish`/`sdk_gphone`)
-     * to prevent unsigned emulator WebView startup errors.
+     * Only returns `true` inside the debug AI Studio cloud streaming emulator (`ranchu`/`goldfish`/`sdk_gphone`).
      */
     fun isPreviewEmulator(): Boolean {
         if (!BuildConfig.DEBUG) return false
@@ -86,16 +111,26 @@ object AdMobManager {
         if (_adState.value.isSdkInitialized || isInitializing) return
         isInitializing = true
 
+        _adState.update {
+            it.copy(
+                bannerUnitId = PrivateAdConfig.BANNER_AD_UNIT_ID,
+                rewardedUnitId = PrivateAdConfig.REWARDED_AD_UNIT_ID,
+                rewardedInterstitialUnitId = PrivateAdConfig.REWARDED_INTERSTITIAL_AD_UNIT_ID,
+                interstitialUnitId = PrivateAdConfig.INTERSTITIAL_AD_UNIT_ID,
+                nativeAdvancedUnitId = PrivateAdConfig.NATIVE_ADVANCED_AD_UNIT_ID
+            )
+        }
+
         if (inPreview) {
             _adState.update {
                 it.copy(
                     isSdkInitialized = true,
                     isPreviewEnvironment = true,
                     bannerLoaded = false,
-                    bannerStatus = "Banner: Emulator preview",
-                    interstitialStatus = "Interstitial: Emulator preview",
-                    rewardedStatus = "Rewarded: Emulator preview",
-                    rewardedInterstitialStatus = "RewInt: Emulator preview"
+                    bannerStatus = "Emulator preview",
+                    interstitialStatus = "Emulator preview",
+                    rewardedStatus = "Emulator preview",
+                    rewardedInterstitialStatus = "Emulator preview"
                 )
             }
             isInitializing = false
@@ -105,10 +140,10 @@ object AdMobManager {
         _adState.update {
             it.copy(
                 isPreviewEnvironment = false,
-                bannerStatus = "Banner: Initializing SDK...",
-                interstitialStatus = "Interstitial: Initializing...",
-                rewardedStatus = "Rewarded: Initializing...",
-                rewardedInterstitialStatus = "RewInt: Initializing..."
+                bannerStatus = "Initializing SDK...",
+                interstitialStatus = "Initializing...",
+                rewardedStatus = "Initializing...",
+                rewardedInterstitialStatus = "Initializing..."
             )
         }
 
@@ -125,10 +160,10 @@ object AdMobManager {
                             it.copy(
                                 isSdkInitialized = true,
                                 isPreviewEnvironment = false,
-                                bannerStatus = "Banner: Loading...",
-                                interstitialStatus = "Interstitial: Loading...",
-                                rewardedStatus = "Rewarded: Loading...",
-                                rewardedInterstitialStatus = "RewInt: Loading..."
+                                bannerStatus = "Loading...",
+                                interstitialStatus = "Loading...",
+                                rewardedStatus = "Loading...",
+                                rewardedInterstitialStatus = "Loading..."
                             )
                         }
                         isInitializing = false
@@ -158,21 +193,36 @@ object AdMobManager {
     }
 
     fun onBannerLoaded(adapterName: String? = null) {
+        bannerRetryJob?.cancel()
+        bannerRetryAttempt = 0
         val shortAdapter = adapterName?.substringAfterLast('.')?.takeIf { it.isNotBlank() }
-        val label = if (shortAdapter != null) "Banner: Loaded ($shortAdapter)" else "Banner: Loaded"
-        Log.d(TAG, label)
+        val label = if (shortAdapter != null) "Loaded ($shortAdapter)" else "Loaded"
+        Log.d(TAG, "Banner: $label")
         _adState.update { it.copy(bannerLoaded = true, bannerStatus = label) }
     }
 
     fun onBannerFailed(error: LoadAdError) {
-        val status = "Banner: ${formatLoadError(error)}"
-        Log.w(TAG, status)
+        val waitSec = computeBackoffSeconds(bannerRetryAttempt++)
+        val status = "${formatLoadError(error)} (retry ${waitSec}s)"
+        Log.w(TAG, "Banner failed: $status")
         _adState.update { it.copy(bannerLoaded = false, bannerStatus = status) }
+
+        bannerRetryJob?.cancel()
+        bannerRetryJob = adScope.launch {
+            delay(waitSec * 1000L)
+            _adState.update {
+                it.copy(
+                    bannerStatus = "Loading...",
+                    bannerReloadTick = it.bannerReloadTick + 1
+                )
+            }
+        }
     }
 
     /**
-     * Shows a real Google Mobile Ads Rewarded Ad (falling back to real Rewarded Interstitial,
-     * and optionally real Interstitial for stage transitions). Never shows any simulated/fake dialog.
+     * Shows an already-preloaded ad immediately (`show()` only).
+     * NEVER initiates a new ad load on button tap — background preloading with exponential backoff
+     * handles all ad loading.
      */
     fun showRewardedAd(
         context: Context,
@@ -214,176 +264,140 @@ object AdMobManager {
             }
         }
 
-        // Load real RewardedAd on demand
-        _adState.update { it.copy(isLoadingAd = true, rewardedStatus = "Rewarded: Loading...") }
-        try {
-            RewardedAd.load(
-                activity.applicationContext,
-                PrivateAdConfig.REWARDED_AD_UNIT_ID,
-                AdRequest.Builder().build(),
-                object : RewardedAdLoadCallback() {
-                    override fun onAdLoaded(ad: RewardedAd) {
-                        rewardedAd = ad
-                        _adState.update {
-                            it.copy(
-                                isLoadingAd = false,
-                                rewardedStatus = "Rewarded: Loaded"
-                            )
-                        }
-                        if (!activity.isFinishing) {
-                            presentRewardedAd(activity, ad, allowProceedOnFailure, onRewardEarned)
-                        }
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        rewardedAd = null
-                        val errText = "Rewarded: ${formatLoadError(error)}"
-                        Log.w(TAG, errText)
-                        _adState.update { it.copy(rewardedStatus = errText) }
-                        loadRewardedInterstitialOnDemand(activity, errText, allowProceedOnFailure, onRewardEarned)
-                    }
-                }
-            )
-        } catch (t: Throwable) {
-            val errText = "Rewarded error: ${t.message ?: t.javaClass.simpleName}"
-            _adState.update { it.copy(isLoadingAd = false, rewardedStatus = errText) }
-            showToast(activity, errText)
-            if (allowProceedOnFailure) onRewardEarned()
-        }
-    }
-
-    private fun loadRewardedInterstitialOnDemand(
-        activity: Activity,
-        previousError: String,
-        allowProceedOnFailure: Boolean,
-        onRewardEarned: () -> Unit
-    ) {
-        _adState.update { it.copy(rewardedInterstitialStatus = "RewInt: Loading...") }
-        try {
-            RewardedInterstitialAd.load(
-                activity.applicationContext,
-                PrivateAdConfig.REWARDED_INTERSTITIAL_AD_UNIT_ID,
-                AdRequest.Builder().build(),
-                object : RewardedInterstitialAdLoadCallback() {
-                    override fun onAdLoaded(ad: RewardedInterstitialAd) {
-                        rewardedInterstitialAd = ad
-                        _adState.update {
-                            it.copy(
-                                isLoadingAd = false,
-                                rewardedInterstitialStatus = "RewInt: Loaded"
-                            )
-                        }
-                        if (!activity.isFinishing) {
-                            presentRewardedInterstitialAd(activity, ad, allowProceedOnFailure, onRewardEarned)
-                        }
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        rewardedInterstitialAd = null
-                        val errText = "RewInt: ${formatLoadError(error)}"
-                        Log.w(TAG, errText)
-                        _adState.update {
-                            it.copy(
-                                isLoadingAd = false,
-                                rewardedInterstitialStatus = errText
-                            )
-                        }
-                        showToast(activity, "$previousError | $errText")
-                        if (allowProceedOnFailure) {
-                            onRewardEarned()
-                        }
-                    }
-                }
-            )
-        } catch (t: Throwable) {
-            val errText = "RewInt error: ${t.message ?: t.javaClass.simpleName}"
-            _adState.update { it.copy(isLoadingAd = false, rewardedInterstitialStatus = errText) }
-            showToast(activity, errText)
-            if (allowProceedOnFailure) onRewardEarned()
+        // No preloaded ad ready — do NOT load on button tap; inform user with live status
+        val state = _adState.value
+        showToast(activity, "Ad not ready yet • Rewarded: ${state.rewardedStatus}")
+        if (allowProceedOnFailure) {
+            onRewardEarned()
         }
     }
 
     private fun preloadRewardedAd(context: Context) {
         if (isPreviewEmulator()) return
+        val appContext = context.applicationContext
+        _adState.update { it.copy(rewardedStatus = "Loading...") }
         try {
             RewardedAd.load(
-                context.applicationContext,
+                appContext,
                 PrivateAdConfig.REWARDED_AD_UNIT_ID,
                 AdRequest.Builder().build(),
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
+                        rewardedRetryJob?.cancel()
+                        rewardedRetryAttempt = 0
                         rewardedAd = ad
                         Log.d(TAG, "Rewarded: Loaded")
-                        _adState.update { it.copy(rewardedStatus = "Rewarded: Loaded") }
+                        _adState.update { it.copy(rewardedStatus = "Loaded") }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         rewardedAd = null
-                        val status = "Rewarded: ${formatLoadError(error)}"
-                        Log.w(TAG, status)
-                        _adState.update { it.copy(rewardedStatus = status) }
+                        scheduleRewardedRetry(appContext, formatLoadError(error))
                     }
                 }
             )
         } catch (t: Throwable) {
             rewardedAd = null
-            _adState.update { it.copy(rewardedStatus = "Rewarded: ${t.message ?: "Error"}") }
+            scheduleRewardedRetry(appContext, t.message ?: "Error")
+        }
+    }
+
+    private fun scheduleRewardedRetry(appContext: Context, errorSummary: String) {
+        val waitSec = computeBackoffSeconds(rewardedRetryAttempt++)
+        val status = "$errorSummary (retry ${waitSec}s)"
+        Log.w(TAG, "Rewarded failed: $status")
+        _adState.update { it.copy(rewardedStatus = status) }
+
+        rewardedRetryJob?.cancel()
+        rewardedRetryJob = adScope.launch {
+            delay(waitSec * 1000L)
+            preloadRewardedAd(appContext)
         }
     }
 
     private fun preloadRewardedInterstitialAd(context: Context) {
         if (isPreviewEmulator()) return
+        val appContext = context.applicationContext
+        _adState.update { it.copy(rewardedInterstitialStatus = "Loading...") }
         try {
             RewardedInterstitialAd.load(
-                context.applicationContext,
+                appContext,
                 PrivateAdConfig.REWARDED_INTERSTITIAL_AD_UNIT_ID,
                 AdRequest.Builder().build(),
                 object : RewardedInterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedInterstitialAd) {
+                        rewardedInterstitialRetryJob?.cancel()
+                        rewardedInterstitialRetryAttempt = 0
                         rewardedInterstitialAd = ad
                         Log.d(TAG, "RewInt: Loaded")
-                        _adState.update { it.copy(rewardedInterstitialStatus = "RewInt: Loaded") }
+                        _adState.update { it.copy(rewardedInterstitialStatus = "Loaded") }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         rewardedInterstitialAd = null
-                        val status = "RewInt: ${formatLoadError(error)}"
-                        Log.w(TAG, status)
-                        _adState.update { it.copy(rewardedInterstitialStatus = status) }
+                        scheduleRewardedInterstitialRetry(appContext, formatLoadError(error))
                     }
                 }
             )
         } catch (t: Throwable) {
             rewardedInterstitialAd = null
-            _adState.update { it.copy(rewardedInterstitialStatus = "RewInt: ${t.message ?: "Error"}") }
+            scheduleRewardedInterstitialRetry(appContext, t.message ?: "Error")
+        }
+    }
+
+    private fun scheduleRewardedInterstitialRetry(appContext: Context, errorSummary: String) {
+        val waitSec = computeBackoffSeconds(rewardedInterstitialRetryAttempt++)
+        val status = "$errorSummary (retry ${waitSec}s)"
+        Log.w(TAG, "RewInt failed: $status")
+        _adState.update { it.copy(rewardedInterstitialStatus = status) }
+
+        rewardedInterstitialRetryJob?.cancel()
+        rewardedInterstitialRetryJob = adScope.launch {
+            delay(waitSec * 1000L)
+            preloadRewardedInterstitialAd(appContext)
         }
     }
 
     private fun preloadInterstitialAd(context: Context) {
         if (isPreviewEmulator()) return
+        val appContext = context.applicationContext
+        _adState.update { it.copy(interstitialStatus = "Loading...") }
         try {
             InterstitialAd.load(
-                context.applicationContext,
+                appContext,
                 PrivateAdConfig.INTERSTITIAL_AD_UNIT_ID,
                 AdRequest.Builder().build(),
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
+                        interstitialRetryJob?.cancel()
+                        interstitialRetryAttempt = 0
                         interstitialAd = ad
                         Log.d(TAG, "Interstitial: Loaded")
-                        _adState.update { it.copy(interstitialStatus = "Interstitial: Loaded") }
+                        _adState.update { it.copy(interstitialStatus = "Loaded") }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         interstitialAd = null
-                        val status = "Interstitial: ${formatLoadError(error)}"
-                        Log.w(TAG, status)
-                        _adState.update { it.copy(interstitialStatus = status) }
+                        scheduleInterstitialRetry(appContext, formatLoadError(error))
                     }
                 }
             )
         } catch (t: Throwable) {
             interstitialAd = null
-            _adState.update { it.copy(interstitialStatus = "Interstitial: ${t.message ?: "Error"}") }
+            scheduleInterstitialRetry(appContext, t.message ?: "Error")
+        }
+    }
+
+    private fun scheduleInterstitialRetry(appContext: Context, errorSummary: String) {
+        val waitSec = computeBackoffSeconds(interstitialRetryAttempt++)
+        val status = "$errorSummary (retry ${waitSec}s)"
+        Log.w(TAG, "Interstitial failed: $status")
+        _adState.update { it.copy(interstitialStatus = status) }
+
+        interstitialRetryJob?.cancel()
+        interstitialRetryJob = adScope.launch {
+            delay(waitSec * 1000L)
+            preloadInterstitialAd(appContext)
         }
     }
 
@@ -394,6 +408,7 @@ object AdMobManager {
         onRewardEarned: () -> Unit
     ) {
         var earned = false
+        val appContext = activity.applicationContext
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 rewardedAd = null
@@ -402,7 +417,8 @@ object AdMobManager {
 
             override fun onAdDismissedFullScreenContent() {
                 SoundEffectPlayer.setAdShowing(false)
-                preloadRewardedAd(activity)
+                rewardedRetryAttempt = 0
+                preloadRewardedAd(appContext)
                 if (earned || allowProceedOnFailure) {
                     onRewardEarned()
                 }
@@ -411,10 +427,9 @@ object AdMobManager {
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                 SoundEffectPlayer.setAdShowing(false)
                 rewardedAd = null
-                val status = "Rewarded show error ${adError.code}: ${adError.message}"
-                _adState.update { it.copy(rewardedStatus = status) }
-                showToast(activity, status)
-                preloadRewardedAd(activity)
+                val msg = "Show err ${adError.code}: ${adError.message}"
+                showToast(activity, "Rewarded: $msg")
+                scheduleRewardedRetry(appContext, msg)
                 if (allowProceedOnFailure) {
                     onRewardEarned()
                 }
@@ -433,6 +448,7 @@ object AdMobManager {
         onRewardEarned: () -> Unit
     ) {
         var earned = false
+        val appContext = activity.applicationContext
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 rewardedInterstitialAd = null
@@ -441,7 +457,8 @@ object AdMobManager {
 
             override fun onAdDismissedFullScreenContent() {
                 SoundEffectPlayer.setAdShowing(false)
-                preloadRewardedInterstitialAd(activity)
+                rewardedInterstitialRetryAttempt = 0
+                preloadRewardedInterstitialAd(appContext)
                 if (earned || allowProceedOnFailure) {
                     onRewardEarned()
                 }
@@ -450,10 +467,9 @@ object AdMobManager {
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                 SoundEffectPlayer.setAdShowing(false)
                 rewardedInterstitialAd = null
-                val status = "RewInt show error ${adError.code}: ${adError.message}"
-                _adState.update { it.copy(rewardedInterstitialStatus = status) }
-                showToast(activity, status)
-                preloadRewardedInterstitialAd(activity)
+                val msg = "Show err ${adError.code}: ${adError.message}"
+                showToast(activity, "RewInt: $msg")
+                scheduleRewardedInterstitialRetry(appContext, msg)
                 if (allowProceedOnFailure) {
                     onRewardEarned()
                 }
@@ -470,6 +486,7 @@ object AdMobManager {
         ad: InterstitialAd,
         onCompleted: () -> Unit
     ) {
+        val appContext = activity.applicationContext
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 interstitialAd = null
@@ -478,17 +495,17 @@ object AdMobManager {
 
             override fun onAdDismissedFullScreenContent() {
                 SoundEffectPlayer.setAdShowing(false)
-                preloadInterstitialAd(activity)
+                interstitialRetryAttempt = 0
+                preloadInterstitialAd(appContext)
                 onCompleted()
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                 SoundEffectPlayer.setAdShowing(false)
                 interstitialAd = null
-                val status = "Interstitial show error ${adError.code}: ${adError.message}"
-                _adState.update { it.copy(interstitialStatus = status) }
-                showToast(activity, status)
-                preloadInterstitialAd(activity)
+                val msg = "Show err ${adError.code}: ${adError.message}"
+                showToast(activity, "Interstitial: $msg")
+                scheduleInterstitialRetry(appContext, msg)
                 onCompleted()
             }
         }

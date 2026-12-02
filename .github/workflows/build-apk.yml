@@ -39,7 +39,7 @@ jobs:
             "$SDKMANAGER" "platform-tools" "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" || true
           fi
 
-      - name: Configure AdMob & Unity Ads secrets (.env)
+      - name: Configure AdMob secrets (.env)
         shell: bash
         env:
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
@@ -48,10 +48,6 @@ jobs:
           ADMOB_NATIVE_ADVANCED_AD_UNIT_ID: ${{ secrets.ADMOB_NATIVE_ADVANCED_AD_UNIT_ID }}
           ADMOB_REWARDED_AD_UNIT_ID: ${{ secrets.ADMOB_REWARDED_AD_UNIT_ID }}
           ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID: ${{ secrets.ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID }}
-          UNITY_ADS_GAME_ID: ${{ secrets.UNITY_ADS_GAME_ID }}
-          UNITY_PLACEMENT_BANNER: ${{ secrets.UNITY_PLACEMENT_BANNER }}
-          UNITY_PLACEMENT_INTERSTITIAL: ${{ secrets.UNITY_PLACEMENT_INTERSTITIAL }}
-          UNITY_PLACEMENT_REWARDED: ${{ secrets.UNITY_PLACEMENT_REWARDED }}
         run: |
           cp .env.example .env
           set_env_var() {
@@ -69,10 +65,6 @@ jobs:
           set_env_var "ADMOB_NATIVE_ADVANCED_AD_UNIT_ID" "$ADMOB_NATIVE_ADVANCED_AD_UNIT_ID"
           set_env_var "ADMOB_REWARDED_AD_UNIT_ID" "$ADMOB_REWARDED_AD_UNIT_ID"
           set_env_var "ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID" "$ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID"
-          set_env_var "UNITY_ADS_GAME_ID" "$UNITY_ADS_GAME_ID"
-          set_env_var "UNITY_PLACEMENT_BANNER" "$UNITY_PLACEMENT_BANNER"
-          set_env_var "UNITY_PLACEMENT_INTERSTITIAL" "$UNITY_PLACEMENT_INTERSTITIAL"
-          set_env_var "UNITY_PLACEMENT_REWARDED" "$UNITY_PLACEMENT_REWARDED"
 
       - name: Prepare debug signing keystore
         shell: bash
