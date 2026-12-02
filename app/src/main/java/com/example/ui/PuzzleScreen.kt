@@ -189,7 +189,7 @@ fun PuzzleScreen(
                                     SoundEffectPlayer.playTap()
                                     AdMobManager.showRewardedAd(
                                         context = context,
-                                        rewardTitle = "Hearts Refilled",
+                                        allowProceedOnFailure = false,
                                         onRewardEarned = viewModel::reviveWithFullHearts
                                     )
                                 },
@@ -197,7 +197,7 @@ fun PuzzleScreen(
                             )
                         }
 
-                        // Clean Stage Clear Prompt triggering Rewarded Video Ad before Next Stage
+                        // Clean Stage Clear Prompt triggering Real Rewarded / Interstitial Ad before Next Stage
                         androidx.compose.animation.AnimatedVisibility(
                             visible = uiState.isStageCleared,
                             enter = fadeIn(),
@@ -210,7 +210,7 @@ fun PuzzleScreen(
                                     SoundEffectPlayer.playTap()
                                     AdMobManager.showRewardedAd(
                                         context = context,
-                                        rewardTitle = "Stage ${uiState.stageNumber + 1}",
+                                        allowProceedOnFailure = true,
                                         onRewardEarned = viewModel::advanceToNextStage
                                     )
                                 }
@@ -233,7 +233,7 @@ fun PuzzleScreen(
                                 SoundEffectPlayer.playTap()
                                 AdMobManager.showRewardedAd(
                                     context = context,
-                                    rewardTitle = "+1 Heart",
+                                    allowProceedOnFailure = false,
                                     onRewardEarned = viewModel::grantExtraHeart
                                 )
                             },
@@ -245,7 +245,7 @@ fun PuzzleScreen(
                                     SoundEffectPlayer.playTap()
                                     AdMobManager.showRewardedAd(
                                         context = context,
-                                        rewardTitle = "Hint Unlocked",
+                                        allowProceedOnFailure = false,
                                         onRewardEarned = { viewModel.grantRewardedHintsAndReveal(3) }
                                     )
                                 }
@@ -324,15 +324,6 @@ fun PuzzleScreen(
                     }
                 },
                 containerColor = SurfaceWhite
-            )
-        }
-
-        // Preview-safe Rewarded Video Overlay
-        val activeSession = adState.activeAdSession
-        if (activeSession != null) {
-            RewardedAdOverlay(
-                session = activeSession,
-                onCompleted = AdMobManager::completeActiveAdSession
             )
         }
     }

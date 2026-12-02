@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import android.util.Log
+import android.widget.Toast
+import com.example.BuildConfig
 import com.example.audio.SoundEffectPlayer
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
@@ -25,63 +28,55 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * Minimal preview-safe full-screen rewarded session state (zero technical strings or IDs).
- */
-data class ActiveAdSession(
-    val rewardTitle: String,
-    val durationSeconds: Int
-)
-
-/**
- * Clean UI state for ad presentation without exposing any private IDs or technical status text.
+ * Live AdMob SDK state including exact load/error results for each ad format.
  */
 data class AdUiState(
     val isSdkInitialized: Boolean = false,
     val isPreviewEnvironment: Boolean = false,
     val bannerLoaded: Boolean = false,
     val isLoadingAd: Boolean = false,
-    val activeAdSession: ActiveAdSession? = null
+    val bannerStatus: String = "Banner: Init...",
+    val interstitialStatus: String = "Interstitial: Init...",
+    val rewardedStatus: String = "Rewarded: Init...",
+    val rewardedInterstitialStatus: String = "RewInt: Init..."
 )
 
 /**
- * Background AdMob + Unity Ads Mediation manager using [PrivateAdConfig].
- *
- * - Runs full native Google Mobile Ads SDK (`AdView`, `RewardedAd`, `RewardedInterstitialAd`,
- *   `InterstitialAd`) on real Android devices.
- * - Handles preview/emulator environments safely without invoking unsigned system WebViews or crashing.
+ * Real-ads-only Google Mobile Ads SDK + Unity Ads Mediation manager.
+ * Zero simulated or fake ad dialogs: every ad call uses the real Google Mobile Ads SDK
+ * (`AdView`, `InterstitialAd.load`, `RewardedAd.load`, `RewardedInterstitialAd.load`).
  */
 object AdMobManager {
 
+    private const val TAG = "AdMobManager"
     private val adScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var rewardedAd: RewardedAd? = null
     private var rewardedInterstitialAd: RewardedInterstitialAd? = null
     private var interstitialAd: InterstitialAd? = null
     private var isInitializing = false
-    private var pendingRewardCallback: (() -> Unit)? = null
 
     private val _adState = MutableStateFlow(AdUiState())
     val adState: StateFlow<AdUiState> = _adState.asStateFlow()
 
     internal fun getBannerAdUnitId(): String = PrivateAdConfig.BANNER_AD_UNIT_ID
 
+    /**
+     * Strictly returns `false` on ALL release builds and ALL real physical Android phones.
+     * Only returns `true` inside the debug AI Studio cloud streaming emulator (`ranchu`/`goldfish`/`sdk_gphone`)
+     * to prevent unsigned emulator WebView startup errors.
+     */
     fun isPreviewEmulator(): Boolean {
-        val fingerprint = Build.FINGERPRINT.lowercase()
-        val model = Build.MODEL.lowercase()
+        if (!BuildConfig.DEBUG) return false
         val hardware = Build.HARDWARE.lowercase()
+        val model = Build.MODEL.lowercase()
         val product = Build.PRODUCT.lowercase()
-        return fingerprint.startsWith("generic") ||
-            fingerprint.contains("emulator") ||
-            model.contains("sdk_gphone") ||
-            model.contains("emulator") ||
-            model.contains("android sdk built for") ||
-            hardware.contains("ranchu") ||
-            hardware.contains("goldfish") ||
-            product.contains("sdk_gphone") ||
-            product.contains("emulator")
+        return hardware == "ranchu" ||
+            hardware == "goldfish" ||
+            model.startsWith("sdk_gphone") ||
+            product.startsWith("sdk_gphone")
     }
 
     fun initialize(context: Context) {
@@ -96,86 +91,131 @@ object AdMobManager {
                 it.copy(
                     isSdkInitialized = true,
                     isPreviewEnvironment = true,
-                    bannerLoaded = false
+                    bannerLoaded = false,
+                    bannerStatus = "Banner: Emulator preview",
+                    interstitialStatus = "Interstitial: Emulator preview",
+                    rewardedStatus = "Rewarded: Emulator preview",
+                    rewardedInterstitialStatus = "RewInt: Emulator preview"
                 )
             }
             isInitializing = false
             return
         }
 
-        adScope.launch {
+        _adState.update {
+            it.copy(
+                isPreviewEnvironment = false,
+                bannerStatus = "Banner: Initializing SDK...",
+                interstitialStatus = "Interstitial: Initializing...",
+                rewardedStatus = "Rewarded: Initializing...",
+                rewardedInterstitialStatus = "RewInt: Initializing..."
+            )
+        }
+
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                withContext(Dispatchers.IO) {
-                    val config = RequestConfiguration.Builder()
-                        .setTestDeviceIds(emptyList())
-                        .build()
-                    MobileAds.setRequestConfiguration(config)
-                    MobileAds.initialize(appContext) {}
+                val config = RequestConfiguration.Builder()
+                    .setTestDeviceIds(emptyList())
+                    .build()
+                MobileAds.setRequestConfiguration(config)
+                MobileAds.initialize(appContext) { initStatus ->
+                    Log.d(TAG, "MobileAds initialized: ${initStatus.adapterStatusMap.keys}")
+                    adScope.launch {
+                        _adState.update {
+                            it.copy(
+                                isSdkInitialized = true,
+                                isPreviewEnvironment = false,
+                                bannerStatus = "Banner: Loading...",
+                                interstitialStatus = "Interstitial: Loading...",
+                                rewardedStatus = "Rewarded: Loading...",
+                                rewardedInterstitialStatus = "RewInt: Loading..."
+                            )
+                        }
+                        isInitializing = false
+                        preloadRewardedAd(appContext)
+                        preloadRewardedInterstitialAd(appContext)
+                        preloadInterstitialAd(appContext)
+                    }
                 }
-                _adState.update {
-                    it.copy(
-                        isSdkInitialized = true,
-                        isPreviewEnvironment = false
-                    )
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: t.javaClass.simpleName
+                Log.e(TAG, "MobileAds.initialize failed: $errMsg", t)
+                adScope.launch {
+                    _adState.update {
+                        it.copy(
+                            isSdkInitialized = true,
+                            isPreviewEnvironment = false,
+                            bannerStatus = "SDK Error: $errMsg",
+                            interstitialStatus = "SDK Error: $errMsg",
+                            rewardedStatus = "SDK Error: $errMsg",
+                            rewardedInterstitialStatus = "SDK Error: $errMsg"
+                        )
+                    }
+                    isInitializing = false
                 }
-                preloadRewardedAd(appContext)
-                preloadRewardedInterstitialAd(appContext)
-                preloadInterstitialAd(appContext)
-            } catch (_: Throwable) {
-                _adState.update {
-                    it.copy(
-                        isSdkInitialized = true,
-                        isPreviewEnvironment = false
-                    )
-                }
-            } finally {
-                isInitializing = false
             }
         }
     }
 
-    fun onBannerLoaded() {
-        _adState.update { it.copy(bannerLoaded = true) }
+    fun onBannerLoaded(adapterName: String? = null) {
+        val shortAdapter = adapterName?.substringAfterLast('.')?.takeIf { it.isNotBlank() }
+        val label = if (shortAdapter != null) "Banner: Loaded ($shortAdapter)" else "Banner: Loaded"
+        Log.d(TAG, label)
+        _adState.update { it.copy(bannerLoaded = true, bannerStatus = label) }
     }
 
-    fun onBannerFailed() {
-        _adState.update { it.copy(bannerLoaded = false) }
+    fun onBannerFailed(error: LoadAdError) {
+        val status = "Banner: ${formatLoadError(error)}"
+        Log.w(TAG, status)
+        _adState.update { it.copy(bannerLoaded = false, bannerStatus = status) }
     }
 
     /**
-     * Triggers a high-eCPM Rewarded Video Ad for Stage Complete, Revive, Extra Heart, or Hint.
-     * Falls back seamlessly to Rewarded Interstitial if Rewarded Video is still filling,
-     * and handles preview mode cleanly with zero crashes.
+     * Shows a real Google Mobile Ads Rewarded Ad (falling back to real Rewarded Interstitial,
+     * and optionally real Interstitial for stage transitions). Never shows any simulated/fake dialog.
      */
     fun showRewardedAd(
         context: Context,
-        rewardTitle: String,
+        allowProceedOnFailure: Boolean = false,
         onRewardEarned: () -> Unit
     ) {
         if (isPreviewEmulator()) {
-            startPreviewRewardedSession(rewardTitle = rewardTitle, onComplete = onRewardEarned)
+            if (allowProceedOnFailure) {
+                onRewardEarned()
+            } else {
+                showToast(context, "Ads require a real Android device")
+            }
             return
         }
 
-        val activity = context.findActivity() ?: run {
-            onRewardEarned()
+        val activity = context.findActivity()
+        if (activity == null || activity.isFinishing) {
+            if (allowProceedOnFailure) onRewardEarned()
             return
         }
 
         val loadedRewarded = rewardedAd
         if (loadedRewarded != null) {
-            presentRewardedAd(activity, loadedRewarded, onRewardEarned)
+            presentRewardedAd(activity, loadedRewarded, allowProceedOnFailure, onRewardEarned)
             return
         }
 
         val loadedRewardedInterstitial = rewardedInterstitialAd
         if (loadedRewardedInterstitial != null) {
-            presentRewardedInterstitialAd(activity, loadedRewardedInterstitial, onRewardEarned)
+            presentRewardedInterstitialAd(activity, loadedRewardedInterstitial, allowProceedOnFailure, onRewardEarned)
             return
         }
 
-        // Load on demand and show immediately once ready
-        _adState.update { it.copy(isLoadingAd = true) }
+        if (allowProceedOnFailure) {
+            val loadedInterstitial = interstitialAd
+            if (loadedInterstitial != null) {
+                presentInterstitialAd(activity, loadedInterstitial, onRewardEarned)
+                return
+            }
+        }
+
+        // Load real RewardedAd on demand
+        _adState.update { it.copy(isLoadingAd = true, rewardedStatus = "Rewarded: Loading...") }
         try {
             RewardedAd.load(
                 activity.applicationContext,
@@ -184,29 +224,41 @@ object AdMobManager {
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
                         rewardedAd = ad
-                        _adState.update { it.copy(isLoadingAd = false) }
+                        _adState.update {
+                            it.copy(
+                                isLoadingAd = false,
+                                rewardedStatus = "Rewarded: Loaded"
+                            )
+                        }
                         if (!activity.isFinishing) {
-                            presentRewardedAd(activity, ad, onRewardEarned)
+                            presentRewardedAd(activity, ad, allowProceedOnFailure, onRewardEarned)
                         }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         rewardedAd = null
-                        loadRewardedInterstitialFallback(activity, rewardTitle, onRewardEarned)
+                        val errText = "Rewarded: ${formatLoadError(error)}"
+                        Log.w(TAG, errText)
+                        _adState.update { it.copy(rewardedStatus = errText) }
+                        loadRewardedInterstitialOnDemand(activity, errText, allowProceedOnFailure, onRewardEarned)
                     }
                 }
             )
-        } catch (_: Throwable) {
-            _adState.update { it.copy(isLoadingAd = false) }
-            startPreviewRewardedSession(rewardTitle = rewardTitle, onComplete = onRewardEarned)
+        } catch (t: Throwable) {
+            val errText = "Rewarded error: ${t.message ?: t.javaClass.simpleName}"
+            _adState.update { it.copy(isLoadingAd = false, rewardedStatus = errText) }
+            showToast(activity, errText)
+            if (allowProceedOnFailure) onRewardEarned()
         }
     }
 
-    private fun loadRewardedInterstitialFallback(
+    private fun loadRewardedInterstitialOnDemand(
         activity: Activity,
-        rewardTitle: String,
+        previousError: String,
+        allowProceedOnFailure: Boolean,
         onRewardEarned: () -> Unit
     ) {
+        _adState.update { it.copy(rewardedInterstitialStatus = "RewInt: Loading...") }
         try {
             RewardedInterstitialAd.load(
                 activity.applicationContext,
@@ -215,22 +267,39 @@ object AdMobManager {
                 object : RewardedInterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedInterstitialAd) {
                         rewardedInterstitialAd = ad
-                        _adState.update { it.copy(isLoadingAd = false) }
+                        _adState.update {
+                            it.copy(
+                                isLoadingAd = false,
+                                rewardedInterstitialStatus = "RewInt: Loaded"
+                            )
+                        }
                         if (!activity.isFinishing) {
-                            presentRewardedInterstitialAd(activity, ad, onRewardEarned)
+                            presentRewardedInterstitialAd(activity, ad, allowProceedOnFailure, onRewardEarned)
                         }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         rewardedInterstitialAd = null
-                        _adState.update { it.copy(isLoadingAd = false) }
-                        startPreviewRewardedSession(rewardTitle = rewardTitle, onComplete = onRewardEarned)
+                        val errText = "RewInt: ${formatLoadError(error)}"
+                        Log.w(TAG, errText)
+                        _adState.update {
+                            it.copy(
+                                isLoadingAd = false,
+                                rewardedInterstitialStatus = errText
+                            )
+                        }
+                        showToast(activity, "$previousError | $errText")
+                        if (allowProceedOnFailure) {
+                            onRewardEarned()
+                        }
                     }
                 }
             )
-        } catch (_: Throwable) {
-            _adState.update { it.copy(isLoadingAd = false) }
-            startPreviewRewardedSession(rewardTitle = rewardTitle, onComplete = onRewardEarned)
+        } catch (t: Throwable) {
+            val errText = "RewInt error: ${t.message ?: t.javaClass.simpleName}"
+            _adState.update { it.copy(isLoadingAd = false, rewardedInterstitialStatus = errText) }
+            showToast(activity, errText)
+            if (allowProceedOnFailure) onRewardEarned()
         }
     }
 
@@ -244,15 +313,21 @@ object AdMobManager {
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
                         rewardedAd = ad
+                        Log.d(TAG, "Rewarded: Loaded")
+                        _adState.update { it.copy(rewardedStatus = "Rewarded: Loaded") }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         rewardedAd = null
+                        val status = "Rewarded: ${formatLoadError(error)}"
+                        Log.w(TAG, status)
+                        _adState.update { it.copy(rewardedStatus = status) }
                     }
                 }
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             rewardedAd = null
+            _adState.update { it.copy(rewardedStatus = "Rewarded: ${t.message ?: "Error"}") }
         }
     }
 
@@ -266,15 +341,21 @@ object AdMobManager {
                 object : RewardedInterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedInterstitialAd) {
                         rewardedInterstitialAd = ad
+                        Log.d(TAG, "RewInt: Loaded")
+                        _adState.update { it.copy(rewardedInterstitialStatus = "RewInt: Loaded") }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         rewardedInterstitialAd = null
+                        val status = "RewInt: ${formatLoadError(error)}"
+                        Log.w(TAG, status)
+                        _adState.update { it.copy(rewardedInterstitialStatus = status) }
                     }
                 }
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             rewardedInterstitialAd = null
+            _adState.update { it.copy(rewardedInterstitialStatus = "RewInt: ${t.message ?: "Error"}") }
         }
     }
 
@@ -288,21 +369,28 @@ object AdMobManager {
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
                         interstitialAd = ad
+                        Log.d(TAG, "Interstitial: Loaded")
+                        _adState.update { it.copy(interstitialStatus = "Interstitial: Loaded") }
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         interstitialAd = null
+                        val status = "Interstitial: ${formatLoadError(error)}"
+                        Log.w(TAG, status)
+                        _adState.update { it.copy(interstitialStatus = status) }
                     }
                 }
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             interstitialAd = null
+            _adState.update { it.copy(interstitialStatus = "Interstitial: ${t.message ?: "Error"}") }
         }
     }
 
     private fun presentRewardedAd(
         activity: Activity,
         ad: RewardedAd,
+        allowProceedOnFailure: Boolean,
         onRewardEarned: () -> Unit
     ) {
         var earned = false
@@ -315,7 +403,7 @@ object AdMobManager {
             override fun onAdDismissedFullScreenContent() {
                 SoundEffectPlayer.setAdShowing(false)
                 preloadRewardedAd(activity)
-                if (earned) {
+                if (earned || allowProceedOnFailure) {
                     onRewardEarned()
                 }
             }
@@ -323,7 +411,13 @@ object AdMobManager {
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                 SoundEffectPlayer.setAdShowing(false)
                 rewardedAd = null
+                val status = "Rewarded show error ${adError.code}: ${adError.message}"
+                _adState.update { it.copy(rewardedStatus = status) }
+                showToast(activity, status)
                 preloadRewardedAd(activity)
+                if (allowProceedOnFailure) {
+                    onRewardEarned()
+                }
             }
         }
         SoundEffectPlayer.setAdShowing(true)
@@ -335,6 +429,7 @@ object AdMobManager {
     private fun presentRewardedInterstitialAd(
         activity: Activity,
         ad: RewardedInterstitialAd,
+        allowProceedOnFailure: Boolean,
         onRewardEarned: () -> Unit
     ) {
         var earned = false
@@ -347,7 +442,7 @@ object AdMobManager {
             override fun onAdDismissedFullScreenContent() {
                 SoundEffectPlayer.setAdShowing(false)
                 preloadRewardedInterstitialAd(activity)
-                if (earned) {
+                if (earned || allowProceedOnFailure) {
                     onRewardEarned()
                 }
             }
@@ -355,7 +450,13 @@ object AdMobManager {
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                 SoundEffectPlayer.setAdShowing(false)
                 rewardedInterstitialAd = null
+                val status = "RewInt show error ${adError.code}: ${adError.message}"
+                _adState.update { it.copy(rewardedInterstitialStatus = status) }
+                showToast(activity, status)
                 preloadRewardedInterstitialAd(activity)
+                if (allowProceedOnFailure) {
+                    onRewardEarned()
+                }
             }
         }
         SoundEffectPlayer.setAdShowing(true)
@@ -364,28 +465,62 @@ object AdMobManager {
         }
     }
 
-    private fun startPreviewRewardedSession(
-        rewardTitle: String,
-        onComplete: () -> Unit
+    private fun presentInterstitialAd(
+        activity: Activity,
+        ad: InterstitialAd,
+        onCompleted: () -> Unit
     ) {
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdShowedFullScreenContent() {
+                interstitialAd = null
+                SoundEffectPlayer.setAdShowing(true)
+            }
+
+            override fun onAdDismissedFullScreenContent() {
+                SoundEffectPlayer.setAdShowing(false)
+                preloadInterstitialAd(activity)
+                onCompleted()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                SoundEffectPlayer.setAdShowing(false)
+                interstitialAd = null
+                val status = "Interstitial show error ${adError.code}: ${adError.message}"
+                _adState.update { it.copy(interstitialStatus = status) }
+                showToast(activity, status)
+                preloadInterstitialAd(activity)
+                onCompleted()
+            }
+        }
         SoundEffectPlayer.setAdShowing(true)
-        pendingRewardCallback = onComplete
-        _adState.update {
-            it.copy(
-                activeAdSession = ActiveAdSession(
-                    rewardTitle = rewardTitle,
-                    durationSeconds = 3
-                )
-            )
+        ad.show(activity)
+    }
+
+    private fun formatLoadError(error: LoadAdError): String {
+        val codeLabel = when (error.code) {
+            AdRequest.ERROR_CODE_INTERNAL_ERROR -> "Internal error"
+            AdRequest.ERROR_CODE_INVALID_REQUEST -> "Invalid request"
+            AdRequest.ERROR_CODE_NETWORK_ERROR -> "Network error"
+            AdRequest.ERROR_CODE_NO_FILL -> "No fill"
+            AdRequest.ERROR_CODE_APP_ID_MISSING -> "App ID missing"
+            AdRequest.ERROR_CODE_MEDIATION_NO_FILL -> "Mediation no fill"
+            else -> "Code ${error.code}"
+        }
+        val msg = error.message.trim()
+        return if (msg.isNotEmpty() && !msg.equals(codeLabel, ignoreCase = true)) {
+            "Err ${error.code} ($codeLabel): $msg"
+        } else {
+            "Err ${error.code} ($codeLabel)"
         }
     }
 
-    fun completeActiveAdSession() {
-        SoundEffectPlayer.setAdShowing(false)
-        val callback = pendingRewardCallback
-        pendingRewardCallback = null
-        _adState.update { it.copy(activeAdSession = null) }
-        callback?.invoke()
+    private fun showToast(context: Context, message: String) {
+        adScope.launch {
+            try {
+                Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
